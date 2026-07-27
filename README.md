@@ -213,4 +213,4 @@ This project was developed with heavy use of AI tools. **Claude** and **ChatGPT*
 
 ## License
 
-[MIT](LICENSE) © Prabath Perera
+[MIT](LICENSE) © [Prabath Perera](https://www.linkedin.com/in/prabath-perera-lk/)

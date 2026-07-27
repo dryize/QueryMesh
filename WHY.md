@@ -61,6 +61,18 @@ We deliberately built this as its own service rather than a library or a per-pro
 
 ---
 
+## First adopter: Edumix
+
+[Edumix](https://edumix.lk) is the first product to build on QueryMesh, using it for three things:
+
+- **Automated periodic system monitoring** — scheduled agents that read operational data on a cadence to surface health and anomalies, without standing write access.
+- **Aggregated statistics dashboards** — analytics drawn across Edumix's services and databases through the single audited `query` path.
+- **A conversational data-querying interface** — letting users ask questions in natural language, with each assistant scoped to exactly the data that user is allowed to see.
+
+All three run through the same scoped, read-only, fully audited door — which is exactly what QueryMesh was built to provide.
+
+---
+
 ## Where this is going
 
 - The **natural-language interface** is the next major consumer: per-user scoped keys (or OAuth-issued tokens) so each assistant is confined to that user's data.
