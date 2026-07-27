@@ -205,6 +205,12 @@ Please keep the read-only and audit guarantees intact — new connectors must sh
 
 ---
 
+## Disclaimer
+
+This project was developed with heavy use of AI tools. **Claude** and **ChatGPT** were both used extensively to shape and finalize the concept and to develop the implementation. All code and documentation should be reviewed accordingly before production use.
+
+---
+
 ## License
 
 [MIT](LICENSE) © Prabath Perera
