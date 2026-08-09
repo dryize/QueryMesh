@@ -50,6 +50,47 @@ const SELECT =
           EXISTS(SELECT 1 FROM node_secrets s WHERE s.secret_ref = n.secret_ref) AS has_secret
      FROM registry_nodes n`;
 
+// Scope tree derived from the registry — the grantable scopes at each level.
+export interface ScopeDb {
+  db: string;
+  scope: string;
+}
+export interface ScopeService {
+  service: string;
+  scope: string;
+  dbs: ScopeDb[];
+}
+export interface ScopeProject {
+  project: string;
+  scope: string;
+  services: ScopeService[];
+}
+
+/** Distinct project/service/db from the registry, as a nested scope tree. */
+export async function scopeTree(pool: Pool): Promise<ScopeProject[]> {
+  const [rows] = await pool.query<RowDataPacket[]>(
+    "SELECT DISTINCT project, service, db_name FROM registry_nodes ORDER BY project, service, db_name",
+  );
+  const projects = new Map<string, ScopeProject>();
+  for (const r of rows) {
+    const project = String(r.project);
+    const service = String(r.service);
+    const db = String(r.db_name);
+    let p = projects.get(project);
+    if (!p) {
+      p = { project, scope: project, services: [] };
+      projects.set(project, p);
+    }
+    let s = p.services.find((x) => x.service === service);
+    if (!s) {
+      s = { service, scope: `${project}.${service}`, dbs: [] };
+      p.services.push(s);
+    }
+    s.dbs.push({ db, scope: `${project}.${service}.${db}` });
+  }
+  return [...projects.values()];
+}
+
 export async function listConnections(pool: Pool): Promise<ConnectionRow[]> {
   const [rows] = await pool.query<NodeRow[]>(`${SELECT} ORDER BY n.project, n.service, n.db_name`);
   return rows.map(toConn);

@@ -1,6 +1,6 @@
 import type { AdminUser } from "./store.js";
 import type { UserKey, HistoryRow } from "./keys.js";
-import type { ConnectionRow } from "./connections.js";
+import type { ConnectionRow, ScopeProject } from "./connections.js";
 
 /** HTML-escape untrusted text for safe interpolation into markup. */
 export function esc(v: unknown): string {
@@ -48,6 +48,15 @@ button.danger { background: #dc2626; }
   word-break: break-all; margin: .5rem 0; }
 .center-wrap { min-height: 80vh; display: grid; place-items: center; }
 .center-wrap .card { width: 340px; }
+.scope-tree { border: 1px solid #8884; border-radius: 8px; padding: .5rem .25rem; max-width: 560px; }
+.scope-row { display: block; padding: .2rem .4rem; border-radius: 6px; }
+.scope-row:hover { background: #8881; }
+.scope-row input { width: auto; margin-right: .5rem; }
+.scope-row.lvl1 { margin-left: 1.4rem; } .scope-row.lvl2 { margin-left: 2.8rem; }
+.scope-row.lvl0 { font-weight: 600; }
+.scope-row code { opacity: .6; margin-left: .35rem; }
+.scope-row input:disabled ~ code, .scope-row input:disabled { opacity: .4; }
+.scope-row.covered { opacity: .5; }
 `;
 
 function nav(user: AdminUser): string {
@@ -95,6 +104,65 @@ export function layout(opts: LayoutOpts, body: string): string {
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(opts.title)} · QueryMesh</title><style>${STYLE}</style></head>
 <body>${header}<main>${flash}${body}</main></body></html>`;
+}
+
+/**
+ * Renders the registry as a checkbox tree of grantable scopes (project →
+ * service → db). Currently-selected scopes are pre-checked; any selected scope
+ * with no matching node is preserved under "Other". A small script disables
+ * descendants once an ancestor scope is checked (a prefix already covers them).
+ */
+export function scopeChecklist(tree: ScopeProject[], selected: string[]): string {
+  const sel = new Set(selected);
+  const known = new Set<string>();
+  const row = (scope: string, label: string, lvl: number): string => {
+    known.add(scope);
+    return `<label class="scope-row lvl${lvl}">
+      <input type="checkbox" name="scopes" value="${esc(scope)}" data-scope="${esc(scope)}" ${sel.has(scope) ? "checked" : ""}>
+      ${esc(label)}<code>${esc(scope)}</code></label>`;
+  };
+
+  const body = tree
+    .map(
+      (p) =>
+        row(p.scope, p.project, 0) +
+        p.services
+          .map((s) => row(s.scope, s.service, 1) + s.dbs.map((d) => row(d.scope, d.db, 2)).join(""))
+          .join(""),
+    )
+    .join("");
+
+  const orphans = selected.filter((s) => !known.has(s));
+  const orphanBlock = orphans.length
+    ? `<div class="scope-row lvl0" style="margin-top:.5rem">Other (no matching connection)</div>` +
+      orphans
+        .map(
+          (s) =>
+            `<label class="scope-row lvl1"><input type="checkbox" name="scopes" value="${esc(s)}" data-scope="${esc(s)}" checked> ${esc(s)}</label>`,
+        )
+        .join("")
+    : "";
+
+  const empty = !tree.length && !orphans.length ? `<p class="muted">No connections yet — add connections first.</p>` : "";
+
+  return `<div class="scope-tree" id="scopeTree">${body}${orphanBlock}${empty}</div>
+  <script>(function(){
+    var root = document.getElementById('scopeTree'); if(!root) return;
+    var boxes = [].slice.call(root.querySelectorAll('input[type=checkbox]'));
+    function segs(s){return s.split('.');}
+    function isPrefix(a,b){ if(a.length>=b.length) return false; for(var i=0;i<a.length;i++){ if(a[i]!==b[i]) return false; } return true; }
+    function refresh(){
+      var checked = boxes.filter(function(b){return b.checked;}).map(function(b){return segs(b.dataset.scope);});
+      boxes.forEach(function(b){
+        var me = segs(b.dataset.scope);
+        var covered = checked.some(function(c){ return isPrefix(c, me); });
+        b.disabled = covered;
+        b.closest('.scope-row').classList.toggle('covered', covered);
+      });
+    }
+    boxes.forEach(function(b){ b.addEventListener('change', refresh); });
+    refresh();
+  })();</script>`;
 }
 
 // --- pages ----------------------------------------------------------------
@@ -174,7 +242,7 @@ export function usersListPage(user: AdminUser, csrf: string, users: AdminUser[])
   );
 }
 
-export function newUserPage(user: AdminUser, csrf: string, err?: string): string {
+export function newUserPage(user: AdminUser, csrf: string, tree: ScopeProject[], err?: string): string {
   return layout(
     { title: "New user", user, csrf, flash: err ? { err } : undefined },
     `<h1>New user</h1>
@@ -187,9 +255,9 @@ export function newUserPage(user: AdminUser, csrf: string, err?: string): string
        <p class="muted">The user must change this on first sign-in.</p>
        <label for="r">Role</label>
        <select id="r" name="role"><option value="user">user</option><option value="superadmin">superadmin</option></select>
-       <label for="s">Scopes (comma-separated, optional)</label>
-       <input id="s" name="scopes" placeholder="edumix.eduvid, edumix.api">
-       <p class="muted">If set, an API key is created for the user and shown once.</p>
+       <label>Scopes (optional)</label>
+       ${scopeChecklist(tree, [])}
+       <p class="muted">Tick the projects, services, or databases this user may query. If any are selected, an API key is created and shown once.</p>
        <p><button type="submit">Create user</button></p>
      </form>`,
   );
@@ -200,6 +268,7 @@ export function userDetailPage(
   csrf: string,
   target: AdminUser,
   key: UserKey | undefined,
+  tree: ScopeProject[],
 ): string {
   const isSelf = user.id === target.id;
   return layout(
@@ -216,9 +285,9 @@ export function userDetailPage(
        }${key ? ` · key <code>${esc(key.keyId)}</code>${key.disabled ? ' <span class="pill off">disabled</span>' : ""}` : ""}</p>
        <form method="post" action="/admin/users/${target.id}/scopes">
          <input type="hidden" name="_csrf" value="${esc(csrf)}">
-         <label for="sc">Assign scopes (comma-separated; empty disables the key)</label>
-         <input id="sc" name="scopes" value="${esc((key?.scopes ?? []).join(", "))}">
-         <p><button type="submit">Save scopes</button>
+         <label>Assign scopes (unchecking all disables the key)</label>
+         ${scopeChecklist(tree, key?.scopes ?? [])}
+         <p style="margin-top:.75rem"><button type="submit">Save scopes</button>
          ${
            key
              ? `<button class="secondary" type="submit" formaction="/admin/users/${target.id}/rotate-key">Rotate key</button>`

@@ -11,6 +11,7 @@ import {
   upsertConnection,
   upsertSecret,
   deleteConnection,
+  scopeTree,
   type ConnectionInput,
   type SecretInput,
 } from "./connections.js";
@@ -187,23 +188,24 @@ export function buildAdminRouter(pool: Pool, secureCookies: boolean): express.Ro
     render(req, res, V.usersListPage(loc(res).user!, loc(res).csrf!, await store.listUsers()));
   });
 
-  router.get("/users/new", requireSuper, (req, res) => {
-    render(req, res, V.newUserPage(loc(res).user!, loc(res).csrf!));
+  router.get("/users/new", requireSuper, async (req, res) => {
+    render(req, res, V.newUserPage(loc(res).user!, loc(res).csrf!, await scopeTree(pool)));
   });
 
   router.post("/users", requireSuper, async (req, res) => {
     const admin = loc(res).user!;
-    const body = req.body as { username?: string; password?: string; role?: string; scopes?: string };
+    const body = req.body as { username?: string; password?: string; role?: string; scopes?: unknown };
     const username = String(body.username ?? "").trim();
     const role = body.role === "superadmin" ? "superadmin" : "user";
-    if (!username) return fail(res, V.newUserPage(admin, loc(res).csrf!, "Username is required."));
+    const tree = await scopeTree(pool);
+    if (!username) return fail(res, V.newUserPage(admin, loc(res).csrf!, tree, "Username is required."));
     const problem = passwordProblem(String(body.password ?? ""));
-    if (problem) return fail(res, V.newUserPage(admin, loc(res).csrf!, problem));
+    if (problem) return fail(res, V.newUserPage(admin, loc(res).csrf!, tree, problem));
     if (await store.getByUsernameWithHash(username)) {
-      return fail(res, V.newUserPage(admin, loc(res).csrf!, "That username already exists."));
+      return fail(res, V.newUserPage(admin, loc(res).csrf!, tree, "That username already exists."));
     }
     const id = await store.createUser(username, String(body.password), role);
-    const scopes = splitList(body.scopes ?? "");
+    const scopes = parseScopes(body.scopes);
     logger.info({ event: "admin_user_created", by: admin.id, userId: id, username, role }, "admin user created");
     if (scopes.length) {
       const { rawKey } = await assignScopes(pool, id, username, scopes);
@@ -216,13 +218,13 @@ export function buildAdminRouter(pool: Pool, secureCookies: boolean): express.Ro
     const target = await store.getById(Number(req.params.id));
     if (!target) return res.status(404).send("User not found.");
     const key = await getUserKey(pool, target.id);
-    render(req, res, V.userDetailPage(loc(res).user!, loc(res).csrf!, target, key));
+    render(req, res, V.userDetailPage(loc(res).user!, loc(res).csrf!, target, key, await scopeTree(pool)));
   });
 
   router.post("/users/:id/scopes", requireSuper, async (req, res) => {
     const target = await store.getById(Number(req.params.id));
     if (!target) return res.status(404).send("User not found.");
-    const scopes = splitList((req.body as { scopes?: string }).scopes ?? "");
+    const scopes = parseScopes((req.body as { scopes?: unknown }).scopes);
     const { rawKey } = await assignScopes(pool, target.id, target.username, scopes);
     if (rawKey) return res.type("html").send(V.rawKeyPage(loc(res).user!, loc(res).csrf!, target.username, rawKey));
     res.redirect(`/admin/users/${target.id}?ok=` + enc("Scopes saved."));
@@ -395,6 +397,16 @@ function parseConnectionForm(
 
 function splitList(raw: string): string[] {
   return String(raw).split(",").map((x) => x.trim()).filter(Boolean);
+}
+
+/**
+ * Scopes from the form. Checkboxes submit repeated `scopes` fields → an array
+ * (or a single string when one is ticked). A comma-separated string is still
+ * accepted for back-compat. De-duplicated, order-stable.
+ */
+function parseScopes(v: unknown): string[] {
+  const raw = Array.isArray(v) ? v.map(String) : typeof v === "string" ? v.split(",") : [];
+  return [...new Set(raw.map((s) => s.trim()).filter(Boolean))];
 }
 
 function parseCookies(header: string | undefined): Record<string, string> {
