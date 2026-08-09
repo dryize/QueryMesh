@@ -208,15 +208,19 @@ export class QueryMeshOAuthProvider implements OAuthServerProvider {
     const row = rows[0];
     if (row) {
       if (new Date(row.expires_at).getTime() <= Date.now()) throw new InvalidTokenError("Token expired");
-      const scopes = toScopes(row.scopes_json);
+      // Resolve the key's CURRENT principal (scopes + label) rather than the
+      // snapshot baked into the token at issue time. This means scope grants (and
+      // key disable/removal) take effect within one config-refresh interval —
+      // no re-authorization needed. If the key is gone/disabled, the token dies.
+      const principal = this.config.principalById(row.key_id);
+      if (!principal) throw new InvalidTokenError("Authorizing key disabled or removed");
       logger.info(
         {
           event: "verify_token",
           kind: "oauth",
           keyId: row.key_id,
-          scopes,
-          rawScopesType: typeof row.scopes_json,
-          rawScopesIsArray: Array.isArray(row.scopes_json),
+          scopes: principal.scopes,
+          tokenScopes: toScopes(row.scopes_json),
           tokenPrefix: token.slice(0, 8),
         },
         "oauth access token verified",
@@ -224,9 +228,9 @@ export class QueryMeshOAuthProvider implements OAuthServerProvider {
       return {
         token,
         clientId: row.client_id,
-        scopes,
+        scopes: principal.scopes,
         expiresAt: Math.floor(new Date(row.expires_at).getTime() / 1000),
-        extra: { keyId: row.key_id, label: row.label },
+        extra: { keyId: principal.keyId, label: principal.label },
       };
     }
 

@@ -12,7 +12,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 async function main(): Promise<void> {
   const port = Number(process.env.PORT ?? 8080);
-  const secretBackend = process.env.SECRET_BACKEND ?? "env";
+  const secretBackend = process.env.SECRET_BACKEND ?? "db";
   const retentionDays = Number(process.env.AUDIT_RETENTION_DAYS ?? 180);
   const configRefreshMs = Number(process.env.CONFIG_REFRESH_MS ?? 30000);
   // Public origin QueryMesh is reached at (OAuth issuer). Behind a tunnel/LB in
@@ -29,7 +29,7 @@ async function main(): Promise<void> {
   await config.load(); // fatal if the registry/keys in the DB are invalid
   config.startAutoRefresh(configRefreshMs);
 
-  const secrets = createSecretResolver(secretBackend);
+  const secrets = createSecretResolver(secretBackend, servicePool);
   const connectors = new ConnectorRegistry(secrets);
 
   const auditSink = new MysqlAuditSink(servicePool);
@@ -46,7 +46,7 @@ async function main(): Promise<void> {
   }, DAY_MS);
   purgeTimer.unref();
 
-  const app = buildEdge(config, connectors, audit, oauth, publicUrl);
+  const app = buildEdge(config, connectors, audit, oauth, servicePool, publicUrl);
   const httpServer = app.listen(port, () => {
     process.stdout.write(`QueryMesh listening on :${port}\n`);
   });

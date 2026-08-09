@@ -23,6 +23,20 @@ CREATE TABLE IF NOT EXISTS registry_nodes (
 ) ENGINE=InnoDB;
 
 -- ---------------------------------------------------------------------------
+-- Source credentials, resolved by secret_ref. Holds the real connection creds
+-- for each data source IN THE DATABASE (no env vars). A node's secret_ref may
+-- be shared by several nodes. Resolved by DbSecretResolver at pool creation.
+-- NOTE: creds are stored as-is; protect this table with DB-level access control
+-- (least-privilege grant) — the querymesh app user is the only reader.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS node_secrets (
+  secret_ref  VARCHAR(255) NOT NULL,
+  secret_json JSON         NOT NULL,   -- { host, port, user, password, database? }
+  updated_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (secret_ref)
+) ENGINE=InnoDB;
+
+-- ---------------------------------------------------------------------------
 -- Config service: API keys. Only the HMAC hash is stored, never the raw key.
 -- Issued via `npm run issue-key`. No automatic rotation.
 -- ---------------------------------------------------------------------------
@@ -31,11 +45,24 @@ CREATE TABLE IF NOT EXISTS api_keys (
   label       VARCHAR(128) NOT NULL,
   key_hash    CHAR(64)     NOT NULL,           -- HMAC-SHA256(pepper, rawKey), hex
   scopes_json JSON         NOT NULL,           -- ["edumix.api", "edumix.eduvid.videocdn"]
+  user_id     BIGINT UNSIGNED NULL,            -- owning admin_users.id (NULL = service key)
   disabled    TINYINT(1)   NOT NULL DEFAULT 0,
   created_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (key_id),
-  UNIQUE KEY uq_key_hash (key_hash)
+  UNIQUE KEY uq_key_hash (key_hash),
+  KEY idx_ak_user (user_id)
 ) ENGINE=InnoDB;
+
+-- Idempotent add of api_keys.user_id for databases created before it existed
+-- (CREATE TABLE IF NOT EXISTS won't alter an existing table).
+SET @has_user_id := (
+  SELECT COUNT(*) FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'api_keys' AND COLUMN_NAME = 'user_id'
+);
+SET @ddl := IF(@has_user_id = 0,
+  'ALTER TABLE api_keys ADD COLUMN user_id BIGINT UNSIGNED NULL, ADD KEY idx_ak_user (user_id)',
+  'DO 0');
+PREPARE alter_ak FROM @ddl; EXECUTE alter_ak; DEALLOCATE PREPARE alter_ak;
 
 -- ---------------------------------------------------------------------------
 -- Audit store: every tool call (success AND denied). 180-day retention.
@@ -115,4 +142,34 @@ CREATE TABLE IF NOT EXISTS oauth_refresh_tokens (
   expires_at  DATETIME    NOT NULL,
   PRIMARY KEY (token),
   KEY idx_rt_expiry (expires_at)
+) ENGINE=InnoDB;
+
+-- ---------------------------------------------------------------------------
+-- Admin portal: human users (superadmin manages users + connections + scopes;
+-- users view their own query history and change their own password). Distinct
+-- from api_keys (machine principals) — a user OWNS an api key (api_keys.user_id)
+-- which carries their scopes and ties them to their audit history.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS admin_users (
+  id                   BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  username             VARCHAR(64)  NOT NULL,
+  password_hash        VARCHAR(255) NOT NULL,          -- scrypt$salt$derived (hex)
+  role                 ENUM('superadmin','user') NOT NULL DEFAULT 'user',
+  disabled             TINYINT(1)   NOT NULL DEFAULT 0,
+  must_change_password TINYINT(1)   NOT NULL DEFAULT 1, -- initial password set by superadmin
+  created_at           DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at           DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_username (username)
+) ENGINE=InnoDB;
+
+-- Server-side login sessions (cookie holds only the opaque session id).
+CREATE TABLE IF NOT EXISTS admin_sessions (
+  session_id VARCHAR(96) NOT NULL,
+  user_id    BIGINT UNSIGNED NOT NULL,
+  expires_at DATETIME    NOT NULL,
+  created_at DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (session_id),
+  KEY idx_sess_user (user_id),
+  KEY idx_sess_expiry (expires_at)
 ) ENGINE=InnoDB;

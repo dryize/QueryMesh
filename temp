@@ -1,0 +1,8 @@
+CREATE USER 'querymesh'@'%' IDENTIFIED BY 'H1xD1w3hc9u3';
+
+GRANT SELECT, SHOW VIEW ON videocdn.* TO 'querymesh'@'%';
+GRANT SELECT, SHOW VIEW ON videocdn_cx.* TO 'querymesh'@'%';
+GRANT SELECT, SHOW VIEW ON eduvid.* TO 'querymesh'@'%';
+
+
+npm run issue-key -- --label "edumix-agent" --scopes edumix

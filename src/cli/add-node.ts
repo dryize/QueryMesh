@@ -64,8 +64,9 @@ class Prompter {
  *
  * Prompts for each field, validates the assembled node through the same Zod
  * schema the config service uses, previews it, and upserts into registry_nodes
- * (keyed by the project/service/db unique path). Prints the QM_SECRET_* env var
- * you must set for the SecretResolver to reach the source.
+ * (keyed by the project/service/db unique path). Then collects the source
+ * connection credentials and upserts them into node_secrets (keyed by
+ * secret_ref) — creds live in the DB, nothing from env.
  */
 async function main(): Promise<void> {
   const p = new Prompter(createInterface({ input }));
@@ -115,6 +116,20 @@ async function main(): Promise<void> {
       return;
     }
 
+    // Source connection credentials — stored in node_secrets (keyed by secret_ref).
+    // Offer to (re)write them; skip only if you're reusing a secret_ref already set.
+    let secret:
+      | { host: string; port: number; user: string; password: string; database?: string }
+      | undefined;
+    if (await p.yesNo(`Set source credentials for secret_ref "${secretRef}"?`, true)) {
+      const host = await p.required("  Host");
+      const port = await p.integer("  Port", node.engine === "mongo" ? 27017 : 3306);
+      const user = await p.required("  User (read-only)");
+      const password = await p.required("  Password");
+      const database = await p.ask("  Default database/schema", db);
+      secret = { host, port, user, password, ...(database ? { database } : {}) };
+    }
+
     const pool = createServicePool();
     try {
       await pool.execute(
@@ -136,16 +151,23 @@ async function main(): Promise<void> {
           node.tenancy ? JSON.stringify(node.tenancy) : null,
         ],
       );
+      if (secret) {
+        await pool.execute(
+          `INSERT INTO node_secrets (secret_ref, secret_json) VALUES (?,?)
+           ON DUPLICATE KEY UPDATE secret_json=VALUES(secret_json)`,
+          [secretRef, JSON.stringify(secret)],
+        );
+      }
     } finally {
       await pool.end();
     }
 
-    const envKey = "QM_SECRET_" + secretRef.replace(/[^a-zA-Z0-9]+/g, "_").toUpperCase();
     output.write(
-      `\nSaved ${project}/${service}/${db}.\n\n` +
-        `Set the source credentials for the SecretResolver (env backend):\n` +
-        `  ${envKey}={"host":"...","port":3306,"user":"ro_user","password":"...","database":"..."}\n\n` +
-        `The running server picks up the new node within CONFIG_REFRESH_MS.\n`,
+      `\nSaved ${project}/${service}/${db}.\n` +
+        (secret
+          ? `Credentials stored in node_secrets for secret_ref "${secretRef}".\n`
+          : `No credentials written — ensure node_secrets already has secret_ref "${secretRef}".\n`) +
+        `\nThe running server picks up the new node/creds within CONFIG_REFRESH_MS.\n`,
     );
   } finally {
     p.close();

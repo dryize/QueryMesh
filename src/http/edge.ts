@@ -1,5 +1,6 @@
 import express, { type Request, type Response } from "express";
 import { randomUUID } from "node:crypto";
+import type { Pool } from "mysql2/promise";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from "@modelcontextprotocol/sdk/server/auth/router.js";
@@ -12,6 +13,7 @@ import type { Principal } from "../auth/apikey.js";
 import type { ToolDeps } from "../tools/context.js";
 import type { QueryMeshOAuthProvider } from "../auth/oauth/provider.js";
 import { buildLoginHandler } from "../auth/oauth/login.js";
+import { buildAdminRouter } from "../admin/router.js";
 import { buildMcpServer } from "../server.js";
 import { logger } from "../util/logger.js";
 
@@ -33,6 +35,7 @@ export function buildEdge(
   connectors: ConnectorRegistry,
   audit: AuditLogger,
   oauth: QueryMeshOAuthProvider,
+  pool: Pool,
   publicUrl: string,
 ) {
   const app = express();
@@ -47,6 +50,10 @@ export function buildEdge(
 
   app.get("/healthz", (_req, res) => res.json({ ok: true }));
   app.get("/readyz", (_req, res) => res.json({ ok: true })); // TODO: reflect pool health
+
+  // Admin portal (server-rendered, cookie-session). Secure cookies when the
+  // public origin is https. Mounted before the OAuth/MCP routes; paths are disjoint.
+  app.use("/admin", buildAdminRouter(pool, issuerUrl.protocol === "https:"));
 
   // OAuth endpoints: /.well-known/*, /authorize, /token, /register, /revoke.
   app.use(
@@ -100,7 +107,7 @@ export function buildEdge(
         return;
       }
       const sessionId = randomUUID();
-      const deps: ToolDeps = { registry: config.getRegistry(), connectors, audit };
+      const deps: ToolDeps = { config, connectors, audit };
       transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: () => sessionId,
         onsessioninitialized: (id) => {

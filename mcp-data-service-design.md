@@ -1,4 +1,4 @@
-# QueryMesh MCP Data Access Service — Design Doc
+# Edumix MCP Data Access Service — Design Doc
 
 ## 1. Purpose
 

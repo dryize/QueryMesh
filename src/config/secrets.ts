@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { Pool, RowDataPacket } from "mysql2/promise";
 
 /** Resolved connection secret for a single database node. */
 export const ResolvedSecretSchema = z.object({
@@ -25,10 +26,36 @@ export class EnvSecretResolver implements SecretResolver {
   }
 }
 
+/**
+ * Default backend: reads creds from QueryMesh's own `node_secrets` table keyed
+ * by secretRef. Credentials live in the DB — nothing from env. Read fresh at
+ * pool-creation time so credential edits take effect for newly-built pools.
+ */
+export class DbSecretResolver implements SecretResolver {
+  constructor(private readonly pool: Pool) {}
+
+  async resolve(secretRef: string): Promise<ResolvedSecret> {
+    const [rows] = await this.pool.query<SecretRow[]>(
+      "SELECT secret_json FROM node_secrets WHERE secret_ref = ?",
+      [secretRef],
+    );
+    const row = rows[0];
+    if (!row) throw new Error(`No secret in node_secrets for '${secretRef}'`);
+    const raw = typeof row.secret_json === "string" ? JSON.parse(row.secret_json) : row.secret_json;
+    return ResolvedSecretSchema.parse(raw);
+  }
+}
+
+interface SecretRow extends RowDataPacket {
+  secret_json: unknown;
+}
+
 // TODO(O7): AwsSmSecretResolver / VaultSecretResolver implementing the same interface.
 
-export function createSecretResolver(backend: string): SecretResolver {
+export function createSecretResolver(backend: string, pool: Pool): SecretResolver {
   switch (backend) {
+    case "db":
+      return new DbSecretResolver(pool);
     case "env":
       return new EnvSecretResolver();
     // case "aws-sm": return new AwsSmSecretResolver();

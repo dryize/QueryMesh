@@ -42,17 +42,30 @@ export async function runQuery(
     ...(ctx.sessionId ? { sessionId: ctx.sessionId } : {}),
   };
 
+  // Resolve the principal's CURRENT scopes from the live config, keyed by the
+  // session's keyId — not the scopes captured when the session was opened. New
+  // grants (or a key disable) thus take effect within one config-refresh cycle,
+  // without the client re-authorizing or reconnecting.
+  const live = deps.config.principalById(ctx.principal.keyId);
+  if (!live) {
+    logger.warn(
+      { event: "key_revoked", keyId: ctx.principal.keyId, label: ctx.principal.label },
+      "query denied: key disabled or removed",
+    );
+    deps.audit.record({ ...base, status: "denied", denialReason: "key_revoked" });
+    return { status: "denied", message: "Your key is no longer active." };
+  }
+  const scopes = live.scopes;
+
   // 1. App-layer scope enforcement (DB creds are the second line).
-  if (!isInScope(path, ctx.principal.scopes)) {
+  if (!isInScope(path, scopes)) {
     logger.warn(
       {
         event: "scope_denied",
         keyId: ctx.principal.keyId,
-        label: ctx.principal.label,
+        label: live.label,
         requestedPath: path,
-        principalScopes: ctx.principal.scopes,
-        scopesIsArray: Array.isArray(ctx.principal.scopes),
-        scopesType: typeof ctx.principal.scopes,
+        principalScopes: scopes,
       },
       "query denied: requested path not in principal scope",
     );
@@ -61,7 +74,7 @@ export async function runQuery(
   }
 
   // 2. Resolve node.
-  const resolved = deps.registry.resolve(args.project, args.service, args.db);
+  const resolved = deps.config.getRegistry().resolve(args.project, args.service, args.db);
   if (!resolved) {
     deps.audit.record({ ...base, status: "denied", denialReason: "unknown_node" });
     return { status: "denied", message: "Unknown project/service/db." };

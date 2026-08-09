@@ -85,11 +85,12 @@ Config lives in **QueryMesh's own MySQL database**, not in files. Three tables (
 
 1. **`registry_nodes`** — the `Project → Service → Database` tree, one flat row per DB node. Non-secret.
 2. **`api_keys`** — key id → label + scopes + HMAC hash (never the raw key, see §4.1).
-3. **`audit_log`** — the audit store (§8).
+3. **`node_secrets`** — `secret_ref` → source connection creds (`{host, port, user, password, database?}`), see §4.5.
+4. **`audit_log`** — the audit store (§8).
 
-`ConfigStore` reads `registry_nodes` + `api_keys` at boot, **re-validates each row through the same Zod schema** (fatal on bad data), and re-reads on an interval (`CONFIG_REFRESH_MS`, default 30 s) so registry/key edits take effect without a restart. Adding a data source or a key is an INSERT — no deploy.
+`ConfigStore` reads `registry_nodes` + `api_keys` at boot, **re-validates each row through the same Zod schema** (fatal on bad data), and re-reads on an interval (`CONFIG_REFRESH_MS`, default 30 s) so registry/key edits take effect without a restart. Adding a data source or a key is an INSERT — no deploy. Because scopes are resolved live per request (§4.2), **granting a key access to a new dataset takes effect within one refresh cycle with no re-authorization or reconnect**.
 
-**Secrets** (DB hosts, credentials) are **never** in the config service. Each `registry_nodes` row names a `secret_ref`; a `SecretResolver` (env backend, O7) fetches the actual host/user/password at pool-creation time. QueryMesh's own DB creds come from `QM_DB_*` env vars; the key-HMAC pepper from `QM_KEY_PEPPER`.
+**Secrets** (source DB hosts, credentials) live in QueryMesh's own DB, in `node_secrets`, keyed by the `secret_ref` each `registry_nodes` row names; a `SecretResolver` (`db` backend, default) fetches the host/user/password at pool-creation time. Only `QueryMesh's own` DB creds come from `QM_DB_*` env vars, and the key-HMAC pepper from `QM_KEY_PEPPER`. (An `env` backend — `QM_SECRET_<ref>` JSON blobs — remains available via `SECRET_BACKEND=env` for setups that prefer a secret manager over the DB.)
 
 ### 3.2 Node shape (Zod-validated on load; the row's JSON columns mirror this)
 
@@ -171,6 +172,8 @@ api_keys:
 
 **Scope matching** (`auth/scope.ts`): a request path `p/s/d` is in-scope iff some scope is a prefix of it at a node boundary. `edumix.api` matches `edumix/api/api_cluster1`; `edumix.api` does **not** match `edumix/apikeys` (boundary-aware, not string-prefix).
 
+**Live scope resolution:** a request's effective scopes are **not** the snapshot captured at connect time. Both `verifyAccessToken` and the `query`/`list_sources` tools resolve the key's *current* scopes from the (hot-reloaded) `ConfigStore` by `keyId` on every call. Consequences: (a) granting a key a new dataset takes effect within one `CONFIG_REFRESH_MS` cycle — no re-authorization, no reconnect; (b) disabling/removing a key invalidates its live OAuth tokens within the same window. `list_sources` is the authoritative current view; the `query` tool's embedded source list is a connect-time hint only.
+
 ### 4.3 Two-line enforcement
 
 1. **App layer** — every tool call re-validates `project/service/db` against the session principal's scopes *before* touching a connector. Out-of-scope → `denied`, audited with `denial_reason`.
@@ -189,13 +192,19 @@ For clients that can't send a static bearer header (the claude.ai / Claude Deskt
 - `/token` — PKCE (S256) code exchange, validated by the SDK.
 - `/oauth/login` — the login page's POST target (QueryMesh-specific).
 
-**Flow:** client discovers metadata via the `WWW-Authenticate` on a 401 from `/mcp` → registers → opens `/authorize` → the user **pastes a QueryMesh API key** on the login page → `/oauth/login` validates the key and mints a one-time code (`oauth_codes`) bound to that key's principal + PKCE challenge → client exchanges code at `/token` → QueryMesh issues an opaque access token (`oauth_tokens`) bound to the key's **current** label + scopes → client calls `/mcp` with that token.
+**Flow:** client discovers metadata via the `WWW-Authenticate` on a 401 from `/mcp` → registers → opens `/authorize` → the user **pastes a QueryMesh API key** on the login page → `/oauth/login` validates the key and mints a one-time code (`oauth_codes`) bound to that key's principal + PKCE challenge → client exchanges code at `/token` → QueryMesh issues an opaque access token (`oauth_tokens`) that records the key id → client calls `/mcp` with that token. The token stores a scope snapshot for reference, but the **scopes enforced on each request are re-resolved live** from the key's current grants (§4.2), so the token never goes stale after a scope change.
 
-**One verifier for both worlds:** `verifyAccessToken` accepts either an issued OAuth token *or* a raw API key, so the UI (OAuth) and CLI/curl (raw key) share a single auth path; `requireBearerAuth` populates `req.auth`, and the edge derives the `Principal` (keyId, label, scopes) from it — everything downstream (scope checks, audit) is unchanged.
+**One verifier for both worlds:** `verifyAccessToken` accepts either an issued OAuth token *or* a raw API key, so the UI (OAuth) and CLI/curl (raw key) share a single auth path; `requireBearerAuth` populates `req.auth`, and the edge derives the `Principal` (keyId, label, scopes) from it — everything downstream (scope checks, audit) is unchanged. For an OAuth token, an unknown/disabled key id makes the token verify as invalid (401).
 
 **Refresh + revocation:** the code exchange returns an access token (`QM_OAUTH_TOKEN_TTL`, default 1h) **and** a refresh token (`QM_OAUTH_REFRESH_TTL`, default 30d). `/token` with `grant_type=refresh_token` issues a fresh pair and **rotates** the refresh token (the presented one is consumed on use, so a leaked refresh token has a short window and reuse is detectable). Refreshes rebind to the key's **current** scopes and may narrow but never widen them. `/revoke` deletes an access or refresh token; a daily job purges expired codes/tokens.
 
 **Notes / hardening:** tokens are opaque and DB-verified per request. `/oauth/login` re-validates `redirect_uri` against the registered client. The OAuth issuer (`QM_PUBLIC_URL`) must be the public **https** origin in production (the UI won't reach `localhost` — use a tunnel/LB); `http://localhost` is accepted for dev.
+
+### 4.5 Source credentials (`node_secrets`)
+
+Each `registry_nodes` row names a `secret_ref`; the actual source connection creds live in `node_secrets(secret_ref → secret_json)` in QueryMesh's own DB (`SECRET_BACKEND=db`, the default). A `DbSecretResolver` reads and Zod-validates `{host, port, user, password, database?}` at pool-creation time (once per registry path). A `secret_ref` can be shared by multiple nodes. `add-node` prompts for the creds and upserts both the node and its secret in one run.
+
+**Access control:** creds are stored as-is, so the `node_secrets` table is protected by DB-level least-privilege — the `querymesh` app user is its only reader, and the injected agent view (§3.3) never exposes `secret_ref`, host, or creds. For deployments that prefer a dedicated secret manager, `SECRET_BACKEND=env` keeps the original `QM_SECRET_<ref>` JSON-blob resolver (and AWS SM / Vault resolvers can implement the same `SecretResolver` interface).
 
 ---
 
@@ -294,6 +303,21 @@ Overridable per node via `limits`. The **stricter** of node-limit and hard ceili
 
 ---
 
+## 8a. Admin portal (`/admin`)
+
+A **server-rendered** (plain HTML + PRG, no client build, no new deps) multi-user portal mounted at `/admin` on the same Express app. Cookie sessions (`admin_sessions`, 8 h), CSRF on every mutation (`HMAC(pepper, sessionId)`), passwords hashed with Node `scrypt`. Secure cookies when `QM_PUBLIC_URL` is https.
+
+**Roles & capabilities**
+- **superadmin**: create users (username + initial password + role + optional scopes); CRUD **connections** (`registry_nodes` + `node_secrets` credentials in one form); **assign scopes** to a user; reset a user's password; disable/re-enable users; view any user's query history.
+- **user**: view **their own** query history; change their own password.
+- All users: the initial password is set by a superadmin and **must be changed on first sign-in** (`must_change_password`), enforced by middleware before any other page.
+
+**User ↔ scopes ↔ history.** A portal user *owns* an API key (`api_keys.user_id`). "Assign scopes" upserts that key with the given scopes (empty scopes disable the key — a zero-scope key would fail config validation); the raw key is shown **once** for the user to paste into the Claude connector. "History" is the `audit_log` rows for the user's key(s). This reuses the existing principal model rather than adding a parallel one, and combines with live scope resolution (§4.2) so a scope change in the portal reaches a connected agent within one refresh cycle.
+
+**Bootstrap.** The first superadmin is created from the CLI: `npm run create-admin` (interactive; that account picks its own password and isn't force-changed). Thereafter, superadmins create users in the portal. Tables: `admin_users`, `admin_sessions` (`src/store/schema.sql`); code under `src/admin/`.
+
+---
+
 ## 9. Cross-Cutting
 
 - **Config validation**: Zod schemas; fatal on invalid registry/keys at boot.
@@ -315,6 +339,7 @@ Overridable per node via `limits`. The **stricter** of node-limit and hard ceili
 | M5 | MySQL audit sink + retention purge |
 | M6 | Key-issuance CLI, seed/migrate tooling |
 | M7 | Observability, rate limiting, hardening, integration test suite |
+| M8 | Admin portal (§8a): multi-user, roles, connections CRUD, scope assignment, history |
 
 ---
 

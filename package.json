@@ -2,7 +2,6 @@
   "name": "querymesh",
   "version": "0.1.0",
   "description": "Standalone MCP server for read-only, scope-controlled, audited access to production data across products.",
-  "license": "MIT",
   "type": "module",
   "engines": {
     "node": ">=20"
@@ -14,6 +13,7 @@
     "migrate": "tsx src/cli/migrate.ts",
     "issue-key": "tsx src/cli/issue-key.ts",
     "add-node": "tsx src/cli/add-node.ts",
+    "create-admin": "tsx src/cli/create-admin.ts",
     "seed": "tsx src/cli/seed.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
