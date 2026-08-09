@@ -309,9 +309,11 @@ export function connectionFormPage(
          <option value="mysql" ${conn?.engine === "mysql" ? "selected" : ""}>mysql</option>
          <option value="mongo" ${conn?.engine === "mongo" ? "selected" : ""}>mongo</option>
        </select>
-       <label>Secret ref</label><input name="secret_ref" value="${v(conn?.secret_ref)}" placeholder="project/service/db" required>
        <label>Description</label><input name="description" value="${v(conn?.description)}">
        <label><input type="checkbox" name="pii" value="1" ${conn?.pii ? "checked" : ""}> Contains PII</label>
+       <label>Secret ref <span class="muted">(optional)</span></label>
+       <input name="secret_ref" value="${v(conn?.secret_ref)}" placeholder="${editing ? v(conn?.secret_ref) : "defaults to project/service/db"}">
+       <p class="muted">Leave blank to use <code>project/service/db</code>. Set the same value on multiple connections only if they should <strong>share one credential</strong> (same server + user + password).</p>
 
        <h2>Limits (optional)</h2>
        <label>Max rows</label><input name="max_rows" type="number" min="1" value="${v(conn?.limits?.maxRows)}" placeholder="5000">

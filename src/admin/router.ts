@@ -336,6 +336,10 @@ function parseConnectionForm(
   const db_name = s("db_name");
   if (!project || !service || !db_name) throw new Error("Project, service, and database name are required.");
 
+  // secret_ref is optional: default it to the node's own path. Set it explicitly
+  // (to a shared value) only when several nodes should share one credential row.
+  const secretRef = s("secret_ref") || `${project}/${service}/${db_name}`;
+
   const maxRows = s("max_rows");
   const timeoutMs = s("timeout_ms");
   let limits: { maxRows: number; timeoutMs: number } | null = null;
@@ -355,7 +359,7 @@ function parseConnectionForm(
   // Validate through the same Zod schema the config service uses.
   DatabaseNodeSchema.parse({
     engine: s("engine"),
-    secretRef: s("secret_ref"),
+    secretRef,
     description: s("description"),
     pii: body.pii === "1",
     ...(limits ? { limits } : {}),
@@ -367,7 +371,7 @@ function parseConnectionForm(
     service,
     db_name,
     engine: s("engine") === "mongo" ? "mongo" : "mysql",
-    secret_ref: s("secret_ref"),
+    secret_ref: secretRef,
     description: s("description"),
     pii: body.pii === "1",
     limits,
